@@ -33,7 +33,7 @@ import {
   validateCitation
 } from '../js/citation.js';
 import { APP_CONFIG } from '../js/config.js';
-import { buildMailRecipientBatches, buildMailRecipients, ESIClient, extractCharacterMatch, extractZkillKillmail, extractZkillValue, isInvalidCharacterGrant, MAX_MAIL_RECIPIENTS, parseZkillKillmailId } from '../js/esi.js';
+import { buildMailRecipientBatches, buildMailRecipients, contactCostForError, ESIClient, ESIError, extractCharacterMatch, extractZkillKillmail, extractZkillValue, isContactCostPaymentDeclined, isInvalidCharacterGrant, MAX_MAIL_RECIPIENTS, parseZkillKillmailId } from '../js/esi.js';
 import { formatRelativeTime, formatUtcDateTime, isoUtcDateTime } from '../js/time.js';
 import { attackerRoleForFinalBlow, citationDeliveryRecipientIds, classifyKillmail, combineKillmailGroups, countDistinctAttackingPilots, distinctAttackingPilotIds, groupKillmails, isPodKillmail, POD_PAIR_WINDOW_MS, selectInvolvedOfficer } from '../js/killmail-groups.js';
 import { BACKUP_FORMAT, BACKUP_VERSION, backupCounts, createBackup, parseBackup } from '../js/backup.js';
@@ -782,6 +782,75 @@ test('sends every fleet delivery batch and returns each EVE Mail ID', async () =
   assert.deepEqual(mailIds, [7001, 7002]);
   assert.deepEqual(calls.map((call) => call.recipientIds.length), [49, 2]);
   assert.deepEqual(calls.map((call) => call.options.mailingListId), [145225352, null]);
+});
+
+test('offers to approve EVE contact fees and retries only the affected mail batch', async () => {
+  const exactError = new ESIError(
+    'ContactCostNotApproved, details: {"totalCost": 10421, "totalCostISK": [20, 10421], "approvedCost": 10001}',
+    520
+  );
+  assert.equal(contactCostForError(exactError), 10421);
+  assert.equal(contactCostForError(new ESIError('ContactCostNotApproved', 520, {
+    error: 'ContactCostNotApproved',
+    details: { totalCost: 17500 }
+  })), 17500);
+  assert.equal(contactCostForError(new Error('Unrelated delivery failure')), null);
+
+  const requestClient = new ESIClient(null);
+  let submittedBody = null;
+  requestClient.request = async (path, options) => {
+    submittedBody = options.body;
+    return { data: 7999 };
+  };
+  await requestClient.sendCitation(123, 90000201, 'Citation', 'Body', { approvedCost: 10421 });
+  assert.equal(submittedBody.approved_cost, 10421);
+
+  const client = new ESIClient(null);
+  const calls = [];
+  client.sendCitation = async (senderId, recipientIds, subject, body, options) => {
+    calls.push({ recipientIds, options });
+    if (calls.length === 2) throw exactError;
+    return 8000 + calls.length;
+  };
+  const approvals = [];
+  const mailIds = await client.sendCitationCopies(
+    123,
+    Array.from({ length: 51 }, (_, index) => 90000201 + index),
+    'Fleet citation',
+    'Citation body',
+    {
+      mailingListId: 145225352,
+      approveContactCost: async (cost, context) => {
+        approvals.push({ cost, context });
+        return true;
+      }
+    }
+  );
+
+  assert.deepEqual(mailIds, [8001, 8003]);
+  assert.deepEqual(calls.map((call) => call.recipientIds.length), [49, 2, 2]);
+  assert.deepEqual(calls.map((call) => call.options.approvedCost), [10001, 10001, 10421]);
+  assert.deepEqual(approvals, [{
+    cost: 10421,
+    context: { batchNumber: 2, completedBatches: 1, totalBatches: 2 }
+  }]);
+});
+
+test('stops mail delivery cleanly when an EVE contact fee is declined', async () => {
+  const client = new ESIClient(null);
+  client.sendCitation = async () => {
+    throw new ESIError('ContactCostNotApproved, details: {"totalCost": 25000}', 520);
+  };
+
+  await assert.rejects(
+    client.sendCitationCopies(123, 90000001, 'Citation', 'Body', {
+      approveContactCost: async () => false
+    }),
+    (error) => isContactCostPaymentDeclined(error)
+      && error.cost === 25000
+      && error.completedBatches === 0
+      && error.totalBatches === 1
+  );
 });
 
 test('reads total value from the zKillboard killID response shape', () => {

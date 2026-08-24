@@ -92,6 +92,7 @@ export function extractCharacterMatch(payload, requestedName) {
 }
 
 export const MAX_MAIL_RECIPIENTS = 50;
+const DEFAULT_APPROVED_CONTACT_COST = 10001;
 
 function normalizedMailRecipientIds(recipientIds) {
   const requestedIds = Array.isArray(recipientIds) ? recipientIds : [recipientIds];
@@ -171,6 +172,49 @@ export function isInvalidCharacterGrant(error) {
     || message.includes('invalid refresh token')
     || message.includes('character grant missing/expired')
     || message.includes('has no refresh token');
+}
+
+export function contactCostForError(error) {
+  const payload = error?.payload;
+  const messages = [
+    error?.message,
+    payload?.error,
+    payload?.message
+  ].filter((value) => typeof value === 'string');
+  if (!messages.some((message) => /ContactCostNotApproved/i.test(message))) return null;
+
+  const directCosts = [
+    payload?.details?.totalCost,
+    payload?.details?.total_cost,
+    payload?.totalCost,
+    payload?.total_cost
+  ];
+  for (const value of directCosts) {
+    const cost = Number(value);
+    if (Number.isSafeInteger(cost) && cost > 0) return cost;
+  }
+
+  for (const message of messages) {
+    const totalCost = message.match(/["']?totalCost["']?\s*:\s*(\d+)/i);
+    const cost = Number(totalCost?.[1]);
+    if (Number.isSafeInteger(cost) && cost > 0) return cost;
+  }
+  return null;
+}
+
+export class ContactCostPaymentDeclinedError extends Error {
+  constructor(cost, completedBatches = 0, totalBatches = 1) {
+    super('The EVE Mail contact fee was not approved.');
+    this.name = 'ContactCostPaymentDeclinedError';
+    this.cost = cost;
+    this.completedBatches = completedBatches;
+    this.totalBatches = totalBatches;
+  }
+}
+
+export function isContactCostPaymentDeclined(error) {
+  return error instanceof ContactCostPaymentDeclinedError
+    || error?.name === 'ContactCostPaymentDeclinedError';
 }
 
 export class ESIClient {
@@ -457,12 +501,15 @@ export class ESIClient {
     return extractZkillKillmail(await response.json(), normalizedId);
   }
 
-  async sendCitation(senderId, recipientIds, subject, body, { mailingListId = null } = {}) {
+  async sendCitation(senderId, recipientIds, subject, body, {
+    mailingListId = null,
+    approvedCost = DEFAULT_APPROVED_CONTACT_COST
+  } = {}) {
     const response = await this.request(`/characters/${senderId}/mail`, {
       method: 'POST',
       characterId: senderId,
       body: {
-        approved_cost: 10001,
+        approved_cost: approvedCost,
         recipients: buildMailRecipients(recipientIds, mailingListId),
         subject,
         body
@@ -471,19 +518,41 @@ export class ESIClient {
     return response.data;
   }
 
-  async sendCitationCopies(senderId, recipientIds, subject, body, { mailingListId = null } = {}) {
+  async sendCitationCopies(senderId, recipientIds, subject, body, {
+    mailingListId = null,
+    approveContactCost = null
+  } = {}) {
     const batches = buildMailRecipientBatches(recipientIds, mailingListId);
     const mailIds = [];
-    for (const batch of batches) {
-      try {
-        mailIds.push(await this.sendCitation(senderId, batch.recipientIds, subject, body, {
-          mailingListId: batch.mailingListId
-        }));
-      } catch (error) {
-        if (mailIds.length) {
-          throw new Error(`${mailIds.length} of ${batches.length} EVE Mail batches were sent before delivery failed: ${error.message}`);
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex];
+      let approvedCost = DEFAULT_APPROVED_CONTACT_COST;
+      while (true) {
+        try {
+          mailIds.push(await this.sendCitation(senderId, batch.recipientIds, subject, body, {
+            mailingListId: batch.mailingListId,
+            approvedCost
+          }));
+          break;
+        } catch (error) {
+          const requiredCost = contactCostForError(error);
+          if (requiredCost && requiredCost > approvedCost && typeof approveContactCost === 'function') {
+            const approved = await approveContactCost(requiredCost, {
+              batchNumber: batchIndex + 1,
+              completedBatches: mailIds.length,
+              totalBatches: batches.length
+            });
+            if (!approved) {
+              throw new ContactCostPaymentDeclinedError(requiredCost, mailIds.length, batches.length);
+            }
+            approvedCost = requiredCost;
+            continue;
+          }
+          if (mailIds.length) {
+            throw new Error(`${mailIds.length} of ${batches.length} EVE Mail batches were sent before delivery failed: ${error.message}`);
+          }
+          throw error;
         }
-        throw error;
       }
     }
     return mailIds;
