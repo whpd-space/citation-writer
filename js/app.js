@@ -1,5 +1,5 @@
 import { WHPDStore } from './db.js';
-import { ESIClient, isInvalidCharacterGrant, parseZkillKillmailId } from './esi.js';
+import { ESIClient, isContactCostPaymentDeclined, isInvalidCharacterGrant, parseZkillKillmailId } from './esi.js';
 import { backupCounts, createBackup, parseBackup } from './backup.js';
 import {
   activityForOffenses,
@@ -140,6 +140,36 @@ function showAlert(message, { title = 'Attention', confirmLabel = 'OK', tone = '
 
 function requestApproval(message, { title = 'Confirm action', confirmLabel = 'Continue', tone = 'notice' } = {}) {
   return openAppModal({ title, message, confirmLabel, cancelLabel: 'Cancel', tone });
+}
+
+function requestContactCostApproval(cost, {
+  batchNumber = 1,
+  completedBatches = 0,
+  totalBatches = 1,
+  senderName = ''
+} = {}) {
+  const formattedCost = formatIsk(cost);
+  const batchCopy = totalBatches > 1 ? ` for delivery batch ${batchNumber} of ${totalBatches}` : '';
+  const sentCopy = completedBatches
+    ? ` ${completedBatches} of ${totalBatches} delivery batches have already been sent.`
+    : '';
+  const walletCopy = senderName ? ` from ${senderName}’s wallet` : '';
+  return requestApproval(
+    `EVE requires ${formattedCost} in contact fees${batchCopy}. Pay the fee${walletCopy} and continue?${sentCopy}`,
+    { title: 'Contact fee required', confirmLabel: `Pay ${formattedCost}` }
+  );
+}
+
+function contactCostApprovalFor(senderName) {
+  return (cost, context) => requestContactCostApproval(cost, { ...context, senderName });
+}
+
+function notifyContactCostDeclined(error, deliveryLabel = 'Citation') {
+  if (error.completedBatches) {
+    showToast(`Delivery stopped: ${error.completedBatches} of ${error.totalBatches} batches were sent before the contact fee was declined.`);
+    return;
+  }
+  showToast(`${deliveryLabel} was not sent because the ${formatIsk(error.cost)} contact fee was declined.`);
 }
 
 function setWorking(message = '') {
@@ -1759,7 +1789,10 @@ async function sendCitation() {
   setWorking('Sending citation');
   refreshCitationPreview();
   try {
-    const mailIds = await esi.sendCitationCopies(sender.id, deliveryRecipientIds, citation.subject, citation.body, { mailingListId });
+    const mailIds = await esi.sendCitationCopies(sender.id, deliveryRecipientIds, citation.subject, citation.body, {
+      mailingListId,
+      approveContactCost: contactCostApprovalFor(sender.name)
+    });
     const sentAt = Date.now();
     const entry = {
       id: manual ? `manual:${recipientIds[0]}:${sentAt}` : `${killmail.id}:${sentAt}`,
@@ -1803,6 +1836,10 @@ async function sendCitation() {
     state.draft = null;
     showToast(`Citation sent to ${entry.recipientName}${copyDestination} and mailing list #${mailingListId} from ${entry.senderName}.`);
   } catch (error) {
+    if (isContactCostPaymentDeclined(error)) {
+      notifyContactCostDeclined(error);
+      return;
+    }
     console.error(error);
     await showAlert(`Citation delivery failed: ${error.message}`, { title: 'Delivery failed', tone: 'danger' });
   } finally {
@@ -1844,9 +1881,15 @@ async function sendTestCitation() {
   setWorking('Sending test citation');
   refreshCitationPreview();
   try {
-    await esi.sendCitationCopies(sender.id, recipientIds, citation.subject, citation.body);
+    await esi.sendCitationCopies(sender.id, recipientIds, citation.subject, citation.body, {
+      approveContactCost: contactCostApprovalFor(sender.name)
+    });
     showToast(`Test citation sent to ${recipientDescription} from ${sender.name}.`);
   } catch (error) {
+    if (isContactCostPaymentDeclined(error)) {
+      notifyContactCostDeclined(error, 'Test citation');
+      return;
+    }
     console.error(error);
     await showAlert(`Test citation delivery failed: ${error.message}`, { title: 'Test delivery failed', tone: 'danger' });
   } finally {
