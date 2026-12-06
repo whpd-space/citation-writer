@@ -69,6 +69,7 @@ const state = {
   zkbLoadingIds: new Set(),
   toastTimer: null,
   modalResolve: null,
+  editingCustomOffenseId: null,
   editingTemplateId: null,
   templateEditorDraft: null
 };
@@ -1337,18 +1338,24 @@ function renderCustomOffenses() {
   const root = document.getElementById('custom-offense-list');
   if (!root) return;
   const customOffenses = availableOffenses(state.settings.customOffenses).filter((offense) => offense.custom);
-  root.innerHTML = customOffenses.length
-    ? customOffenses.map((offense) => `
-      <div class="custom-offense-row">
-        <span class="custom-offense-badge ${offense.classification === 'Felony' ? 'is-felony' : ''}">${h(offense.classification)}</span>
-        <span class="custom-offense-copy">
-          <strong>${h(offense.title)}</strong>
-          <small>${h(offense.code)}</small>
-        </span>
-        <button type="button" class="button button-ghost button-small" data-remove-custom-offense="${h(offense.id)}">Remove</button>
-      </div>
-    `).join('')
-    : '<p class="custom-offense-empty">No custom offenses have been added on this device.</p>';
+  root.innerHTML = ['Misdemeanor', 'Felony'].map((classification) => {
+    const offenses = sortOffensesAlphabetically(customOffenses.filter((offense) => offense.classification === classification));
+    return `<section class="custom-offense-group">
+      <h3>${classification === 'Misdemeanor' ? 'Misdemeanors' : 'Felonies'}</h3>
+      ${offenses.length ? offenses.map((offense) => `
+        <div class="custom-offense-row">
+          <span class="custom-offense-copy">
+            <strong>${h(offense.title)}</strong>
+            <small>${h(offense.code)}</small>
+          </span>
+          <div class="custom-offense-actions">
+            <button type="button" class="button button-ghost button-small" data-edit-custom-offense="${h(offense.id)}" aria-label="Edit ${h(offense.title)}">Edit</button>
+            <button type="button" class="button button-ghost button-small" data-remove-custom-offense="${h(offense.id)}" aria-label="Remove ${h(offense.title)}">Remove</button>
+          </div>
+        </div>
+      `).join('') : '<p class="custom-offense-empty">No custom offenses in this group.</p>'}
+    </section>`;
+  }).join('');
 }
 
 async function syncAllCharacters({ quiet = false } = {}) {
@@ -2073,6 +2080,27 @@ function customOffenseId() {
   return `custom-${Date.now()}-${values[0].toString(16)}${values[1].toString(16)}`;
 }
 
+function resetCustomOffenseEditor() {
+  state.editingCustomOffenseId = null;
+  document.getElementById('custom-offense-title').value = '';
+  document.getElementById('custom-offense-code').value = '';
+  document.getElementById('add-custom-offense-button').textContent = 'Add offense';
+  document.getElementById('cancel-custom-offense-button').hidden = true;
+}
+
+function editCustomOffense(offenseId) {
+  const offense = availableOffenses(state.settings.customOffenses)
+    .find((item) => item.custom && item.id === offenseId);
+  if (!offense) return;
+  state.editingCustomOffenseId = offense.id;
+  document.getElementById('custom-offense-classification').value = offense.classification;
+  document.getElementById('custom-offense-title').value = offense.title;
+  document.getElementById('custom-offense-code').value = offense.code;
+  document.getElementById('add-custom-offense-button').textContent = 'Save changes';
+  document.getElementById('cancel-custom-offense-button').hidden = false;
+  document.getElementById('custom-offense-title').focus();
+}
+
 async function addCustomOffense() {
   const classification = document.getElementById('custom-offense-classification').value === 'Felony'
     ? 'Felony'
@@ -2088,22 +2116,25 @@ async function addCustomOffense() {
   }
 
   const duplicate = availableOffenses(state.settings.customOffenses).some((offense) => (
-    offense.title.toLowerCase() === title.toLowerCase() && offense.code.toLowerCase() === code.toLowerCase()
+    offense.id !== state.editingCustomOffenseId
+    && offense.title.toLowerCase() === title.toLowerCase() && offense.code.toLowerCase() === code.toLowerCase()
   ));
   if (duplicate) {
     await showAlert('That offense title and citation code already exist.', { title: 'Duplicate offense' });
     return;
   }
 
-  const offense = { id: customOffenseId(), classification, title, code };
-  state.settings.customOffenses = [...(state.settings.customOffenses || []), offense];
+  const editingId = state.editingCustomOffenseId;
+  const offense = { id: editingId || customOffenseId(), classification, title, code };
+  state.settings.customOffenses = editingId
+    ? state.settings.customOffenses.map((item) => item.id === editingId ? offense : item)
+    : [...(state.settings.customOffenses || []), offense];
   await store.setSetting('settings', state.settings);
   state.manualCitation = null;
   state.draft = null;
-  titleInput.value = '';
-  codeInput.value = '';
+  resetCustomOffenseEditor();
   renderCustomOffenses();
-  showToast(`${classification} added to the citation checklist.`);
+  showToast(`${classification} ${editingId ? 'updated' : 'added to the citation checklist'}.`);
 }
 
 async function removeCustomOffense(offenseId) {
@@ -2122,6 +2153,7 @@ async function removeCustomOffense(offenseId) {
   state.manualCitation = null;
   state.draft = null;
   renderCustomOffenses();
+  if (state.editingCustomOffenseId === offense.id) resetCustomOffenseEditor();
   showToast(`${offense.classification} removed.`);
 }
 
@@ -2302,6 +2334,12 @@ function bindEvents() {
     const remove = event.target.closest('[data-remove-character]');
     if (remove) {
       await removeCharacter(Number(remove.dataset.removeCharacter));
+      return;
+    }
+
+    const editCustomOffenseButton = event.target.closest('[data-edit-custom-offense]');
+    if (editCustomOffenseButton) {
+      editCustomOffense(editCustomOffenseButton.dataset.editCustomOffense);
       return;
     }
 
@@ -2572,6 +2610,7 @@ function bindEvents() {
     renderCitationTemplates();
   });
   document.getElementById('save-citation-template-button').addEventListener('click', saveCitationTemplate);
+  document.getElementById('cancel-custom-offense-button').addEventListener('click', resetCustomOffenseEditor);
   document.getElementById('add-custom-offense-button').addEventListener('click', addCustomOffense);
   document.getElementById('zkill-import-form').addEventListener('submit', importZkillRecord);
   document.getElementById('export-all-data-button').addEventListener('click', exportAllData);

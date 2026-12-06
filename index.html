@@ -233,7 +233,7 @@
             <span class="settings-icon" aria-hidden="true">LAW</span>
             <div>
               <h2>Custom Misdemeanors &amp; Felonies</h2>
-              <p>Add local offenses to the citation checklist. Legal Library entries remain unchanged.</p>
+              <p>Add or edit local offenses in the citation checklist. Legal Library entries remain unchanged.</p>
             </div>
           </div>
           <div class="custom-offense-editor">
@@ -252,7 +252,10 @@
               <span>Citation code or statute</span>
               <input id="custom-offense-code" type="text" maxlength="160" placeholder="WHPD Code § 12.34" autocomplete="off">
             </label>
-            <button id="add-custom-offense-button" class="button button-secondary" type="button">Add offense</button>
+            <div class="custom-offense-actions">
+              <button id="add-custom-offense-button" class="button button-secondary" type="button">Add offense</button>
+              <button id="cancel-custom-offense-button" class="button button-ghost" type="button" hidden>Cancel</button>
+            </div>
           </div>
           <div id="custom-offense-list" class="custom-offense-list" aria-live="polite"></div>
         </section>

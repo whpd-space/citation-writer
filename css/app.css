@@ -1903,6 +1903,22 @@ code {
   gap: 0.65rem;
 }
 
+.custom-offense-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.custom-offense-group {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.custom-offense-group h3 {
+  margin: 0.6rem 0 0.2rem;
+  font-size: 0.9rem;
+}
+
 .custom-offense-list {
   display: grid;
   gap: 0.45rem;
@@ -1921,7 +1937,7 @@ code {
 
 .custom-offense-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.7rem;
   padding: 0.6rem 0.7rem;
